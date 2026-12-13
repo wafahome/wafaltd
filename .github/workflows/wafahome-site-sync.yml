@@ -1,0 +1,58 @@
+name: WafaHome - Sites to Tencent (fail closed)
+
+on:
+  push:
+    branches:
+      - sites-published
+    paths:
+      - "published/current/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wafa-website-tencent
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the published release branch
+        uses: actions/checkout@v4
+      - name: Verify receipt, file inventory, and site safety
+        run: python3 deploy/check_release.py published/current
+
+  deploy:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/sites-published'
+    runs-on: ubuntu-latest
+    environment: tencent-production
+    timeout-minutes: 12
+    env:
+      TENCENT_SSH_HOST: ${{ secrets.TENCENT_SSH_HOST }}
+      TENCENT_SSH_USER: ${{ secrets.TENCENT_SSH_USER }}
+      TENCENT_DEPLOY_ROOT: ${{ vars.TENCENT_DEPLOY_ROOT }}
+      TENCENT_SSH_PRIVATE_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
+      TENCENT_SSH_KNOWN_HOSTS: ${{ secrets.TENCENT_SSH_KNOWN_HOSTS }}
+    steps:
+      - name: Check out the exact release
+        uses: actions/checkout@v4
+      - name: Configure pinned SSH host identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$TENCENT_SSH_PRIVATE_KEY"
+          test -n "$TENCENT_SSH_KNOWN_HOSTS"
+          test -n "$TENCENT_SSH_HOST"
+          test -n "$TENCENT_SSH_USER"
+          test -n "$TENCENT_DEPLOY_ROOT"
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$TENCENT_SSH_PRIVATE_KEY" > "$HOME/.ssh/id_ed25519"
+          chmod 600 "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$TENCENT_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+      - name: Deploy checked release to Tencent with rollback
+        shell: bash
+        run: bash deploy/ship.sh published/current
