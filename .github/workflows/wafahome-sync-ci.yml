@@ -26,5 +26,7 @@ jobs:
           python3 deploy/tests/smoke.py
           python3 deploy/tests/publication.py
           python3 deploy/tests/audit_overseas.py
+          node --check deploy/static/overseas-handoff.js
+          node deploy/tests/overseas_handoff.test.cjs
       - name: Shell syntax
         run: bash -n deploy/ship.sh
