@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from check_dispatch import inspect_event, ACTION
-from check_release import verify, PROJECT
+from check_release import verify, PROJECT, require
 
 REPO = "wafahome/wafaltd"
 REMOTE = re.compile(r"^(?:https://github\.com/wafahome/wafaltd(?:\.git)?|"
@@ -26,22 +26,21 @@ def run(*cmd):
 
 def emit(repo, send=False):
     repo = Path(repo).resolve()
-    assert repo.is_dir(), "not a Git checkout"
-    assert run("git", "-C", str(repo), "rev-parse", "--show-toplevel") == str(repo), (
-        "use repository root, not nested source directory"
-    )
-    assert run("git", "-C", str(repo), "branch", "--show-current") == "sites-published", (
-        "use the dedicated sites-published branch"
-    )
-    assert not run("git", "-C", str(repo), "status", "--porcelain"), "worktree not clean"
-    assert REMOTE.fullmatch(run("git", "-C", str(repo),
-                               "remote", "get-url", "origin")), "wrong Git remote"
+    require(repo.is_dir(), "not a Git checkout")
+    require(run("git", "-C", str(repo), "rev-parse", "--show-toplevel") == str(repo),
+            "use repository root, not nested source directory")
+    require(run("git", "-C", str(repo), "branch", "--show-current") == "sites-published",
+            "use the dedicated sites-published branch")
+    require(not run("git", "-C", str(repo), "status", "--porcelain"), "worktree not clean")
+    require(REMOTE.fullmatch(run("git", "-C", str(repo),
+                                    "remote", "get-url", "origin")) is not None,
+            "wrong Git remote")
     release = repo / "published" / "current"
     verify(release)
     meta = json.loads((release / "release.json").read_text(encoding="utf-8"))
     site = meta["site"]
     commit = run("git", "-C", str(repo), "rev-parse", "HEAD")
-    assert re.fullmatch(r"[0-9a-f]{40}", commit), "invalid Git commit"
+    require(re.fullmatch(r"[0-9a-f]{40}", commit) is not None, "invalid Git commit")
     payload = {
         "event_type": ACTION,
         "client_payload": {
@@ -69,9 +68,8 @@ def emit(repo, send=False):
     # no overwrite, and no secrets in logs.
     remote_head = run("git", "-C", str(repo), "ls-remote", "origin",
                       "refs/heads/sites-published").split()
-    assert len(remote_head) == 2 and remote_head[0] == commit, (
-        "published branch is not pushed to GitHub at this exact commit"
-    )
+    require(len(remote_head) == 2 and remote_head[0] == commit,
+            "published branch is not pushed to GitHub at this exact commit")
     subprocess.run(
         ["gh", "api", "--method", "POST", f"repos/{REPO}/dispatches", "--input", "-"],
         input=json.dumps(payload), check=True, text=True, stdout=subprocess.DEVNULL
