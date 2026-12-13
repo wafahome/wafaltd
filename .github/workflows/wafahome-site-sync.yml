@@ -1,35 +1,61 @@
-name: WafaHome - Sites to Tencent (fail closed)
+name: WafaHome - authenticated published release to Tencent
 
+# The workflow MUST live on the repository default branch.
+# GitHub repository_dispatch is emitted only by the trusted Sites publisher,
+# after the Site's deployment has succeeded AND the matching static release
+# has been committed to the sites-published branch.
 on:
-  push:
-    branches:
-      - sites-published
-    paths:
-      - "published/current/**"
-  workflow_dispatch:
+  repository_dispatch:
+    types: [wafahome_sites_published]
 
 permissions:
   contents: read
 
 concurrency:
-  group: wafa-website-tencent
+  group: wafahome-tencent-production
   cancel-in-progress: false
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
-      - name: Check out the published release branch
+      - name: Get trusted verifier from main
         uses: actions/checkout@v4
-      - name: Verify receipt, file inventory, and site safety
-        run: python3 deploy/check_release.py published/current
+        with:
+          ref: main
+          path: tooling
+
+      - name: Reject invalid publication event
+        run: python3 tooling/deploy/check_dispatch.py "$GITHUB_EVENT_PATH"
+
+      - name: Fetch the pinned release commit (data only)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.client_payload.release_commit }}
+          fetch-depth: 0
+          path: candidate
+
+      - name: Check branch provenance, receipt, and static content
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_sha="$(python3 tooling/deploy/check_dispatch.py "$GITHUB_EVENT_PATH")"
+          (
+            cd candidate
+            git fetch --no-tags origin +refs/heads/sites-published:refs/remotes/origin/sites-published
+            test "$(git rev-parse HEAD)" = "$release_sha"
+            git merge-base --is-ancestor "$release_sha" origin/sites-published
+          )
+          python3 tooling/deploy/check_dispatch.py "$GITHUB_EVENT_PATH" candidate/published/current
+          python3 tooling/deploy/check_release.py candidate/published/current
 
   deploy:
     needs: verify
-    if: github.event_name == 'push' && github.ref == 'refs/heads/sites-published'
+    if: ${{ needs.verify.result == 'success' && vars.WAFA_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     environment: tencent-production
-    timeout-minutes: 12
+    timeout-minutes: 15
     env:
       TENCENT_SSH_HOST: ${{ secrets.TENCENT_SSH_HOST }}
       TENCENT_SSH_USER: ${{ secrets.TENCENT_SSH_USER }}
@@ -37,9 +63,24 @@ jobs:
       TENCENT_SSH_PRIVATE_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
       TENCENT_SSH_KNOWN_HOSTS: ${{ secrets.TENCENT_SSH_KNOWN_HOSTS }}
     steps:
-      - name: Check out the exact release
+      - name: Get trusted deployment code from main
         uses: actions/checkout@v4
-      - name: Configure pinned SSH host identity
+        with:
+          ref: main
+          path: tooling
+
+      - name: Get the same pinned static release
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.client_payload.release_commit }}
+          path: candidate
+
+      - name: Verify again before using production credentials
+        run: |
+          python3 tooling/deploy/check_dispatch.py "$GITHUB_EVENT_PATH" candidate/published/current
+          python3 tooling/deploy/check_release.py candidate/published/current
+
+      - name: Configure pinned SSH host key
         shell: bash
         run: |
           set -euo pipefail
@@ -53,6 +94,15 @@ jobs:
           chmod 600 "$HOME/.ssh/id_ed25519"
           printf '%s\n' "$TENCENT_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/known_hosts"
-      - name: Deploy checked release to Tencent with rollback
+
+      - name: Deploy and live-check with automatic rollback
         shell: bash
-        run: bash deploy/ship.sh published/current
+        run: bash tooling/deploy/ship.sh candidate/published/current
+
+  disabled:
+    needs: verify
+    if: ${{ needs.verify.result == 'success' && vars.WAFA_DEPLOY_ENABLED != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain safety gate
+        run: echo "Release verified; Tencent deployment remains disabled until one-time acceptance." >> "$GITHUB_STEP_SUMMARY"
