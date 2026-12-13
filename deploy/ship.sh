@@ -29,8 +29,26 @@ ssh_opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15)
 ssh "${ssh_opts[@]}" "$remote" \
   "test -f '$root/.route-verified' && test -L '$root/current' && test -d '$root/releases' && command -v rsync >/dev/null"
 old="$(ssh "${ssh_opts[@]}" "$remote" "readlink '$root/current'")"
-[[ "$old" =~ ^releases/v[0-9]+-[a-f0-9]{16}$ ]] || {
+[[ "$old" =~ ^releases/v([0-9]+)-[a-f0-9]{16}$ ]] || {
   echo "Current target is not a versioned release; stop." >&2; exit 15;
+}
+previous_version="${BASH_REMATCH[1]}"
+# Reject out-of-order publication events, never overwrite a same-version release.
+if (( version < previous_version )); then
+  echo "Refusing a downgrade from v$previous_version to v$version" >&2
+  exit 16
+fi
+if (( version == previous_version )); then
+  if [[ "$old" == "releases/$release" ]]; then
+    echo "Release already active: $release"
+    exit 0
+  fi
+  echo "Refusing a different payload for an existing Sites version" >&2
+  exit 17
+fi
+ssh "${ssh_opts[@]}" "$remote" "test -d '$root/$old/public'" || {
+  echo "Previous release cannot be restored; refusing activation" >&2
+  exit 18
 }
 
 # Stage to an independent directory and check bytes on the remote host.
