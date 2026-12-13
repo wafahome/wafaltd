@@ -49,3 +49,20 @@ python3 "$TOOLING/deploy/dispatch_published.py" --repo "$WAFA_GITHUB_CHECKOUT" -
 ```
 
 **当前状态**：PR 保持 Draft；未绑定新域名、未操作腾讯云正式 Caddy、未更改产品目录 API、未推送生产发布包、未开通生产 Secrets 或部署开关。不能宣称“自动同步已启用”。
+
+
+## 新域名绑定后检查（2026-12-13）
+
+用户已报告 `wafahomedecor.com` 绑定到其 WafaHome ChatGPT Site。现有运行环境无法独立确认该域名的 DNS / HTTPS 及 Sites 控制台状态，暂不把“已报告绑定”当作“跨地域访问验收通过”。
+
+使用最新 Site 导出的 `public/` 目录执行：
+
+```sh
+python3 deploy/audit_overseas.py /path/to/exported-site/public
+```
+
+报告会检出旧版前端仍只许可 `wafa.ltd` 的正式库存/目录脚本、旧域名规范链接、演示资源等问题；**静态扫描不能完成需实际登录、询盘及 HTTPS 的人工在线验证。**
+
+原第 5 版静态源码包的独立审计记录参见 `deploy/OVERSEAS_DOMAIN_AUDIT_20261213.md`。该版 136 个静态文件中尚未使用新海外域名，89 个文件包含 `www.wafa.ltd` 引用，不能对其中的导航/登录/询盘/SEO 地址执行无差别替换。
+
+启用生产自动同步之前，必须获得 Sites 发布后的可信版本来源、海外站业务 API 适配、生产 Caddy 原站备份及回退通道，并确认 GitHub Secret 与部署开关按上线顺序完成。保持 PR Draft。
