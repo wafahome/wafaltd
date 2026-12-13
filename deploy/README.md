@@ -1,43 +1,51 @@
-# WafaHome 双域名自动同步 · 部署适配
+# 华发 WafaHome 双站同步｜第二阶段
 
-**站点分工**：`wafahomedecor.com` 对应 ChatGPT Sites（海外），`wafa.ltd` 对应腾讯云（国内）；`wafacrafts.com` 是待配置的品牌跳转域名。两站共享现有业务 API，不复制 PostgreSQL、简道云资料、客户数据或客户登录令牌。
+目标：海外 `wafahomedecor.com` 托管 ChatGPT Sites；中国大陆 `wafa.ltd` 使用腾讯云的现有 Caddy/库存/ERP 链路。备用 `wafacrafts.com` 暂不调整。
 
-## 本分支已准备
+**重要结论：当前准备的是下游自动发布机制，尚未接上 Sites 原生“发布成功”事件，也尚未启用腾讯云生产部署。** OpenAI 公共帮助文档说明可以由 Codex 导出 Sites 源码，但没有提供可直接使用的 Sites 发布 Webhook。若用户在 Sites 页面**单独点击发布**，本仓库当前不会知道这次发布。不要把此工具描述成已完成的端到端自动同步。
 
-- `.github/workflows/wafahome-site-sync.yml`：当 `sites-published` 分支的 `published/current/**` 更新时触发；先核验再部署。
-- `deploy/check_release.py`：按现有 **WafaHome-Sync** 工具的输出格式，校验部署记录、Sites 项目 ID、版本、摘要和关键业务页面。第 5 版演示来源会被拒绝。
-- `deploy/ship.sh`：SSH + rsync 上传到**独立发布目录**，远端校验 SHA256，使用软链接原子切换；若线上实际页面与发布包不一致，则自动回滚。不会修改 Caddy 或任何 ERP、目录 API。
-- `workflow_dispatch`：用于对上传的发布包运行只读校验，不直接触发生产部署。
+## 核心设计
 
-## 仍未打通的上游触发（关键）
+发布过程分为三个步骤：
 
-OpenAI Sites 官方文档介绍了用 Codex 导出源码及保存/部署版本，但**没有承诺一个可订阅的发布成功 webhook**。因此，单独在 ChatGPT Sites 页面点击发布，目前不会自动触发此 GitHub 工作流。
+1. **可信上游，尚需联调**：由具有 Sites 发布权限的 Codex/Work 流程发布网站，并从官方 Sites 工具读取同一次成功部署的项目 ID、部署 ID、版本 ID、版本号和源码提交；导出该提交对应的完整静态构建。没有官方成功记录不得制作正式回执，不能用网页抓取结果假装源码。
+2. **GitHub 发布分支**：调用现有 `WafaHome-Sync/sync.py` 产出 `public/`、`release.json`、`SHA256SUMS`、`paths.caddy.example`。完成静态和业务接口验证后，作为独立提交放入 `wafahome/wafaltd` 的 `sites-published` 分支 `published/current/`。之后在该分支根目录运行 `python3 deploy/dispatch_published.py --repo . --send`，用 `gh` 登录态发出 `wafahome_sites_published` 事件；该程序**不能替代第 1 步**。正式调用之前必须先用不带 `--send` 的只读演练。
+3. **腾讯云自动同步**：主分支的 GitHub Actions 在 `repository_dispatch` 到达后，读取特定 SHA 的发布分支提交，复核分支归属、Sites 回执字段、文件 SHA256、危险内容、业务入口和正式版本号。检查通过且仓库变量 `WAFA_DEPLOY_ENABLED=true` 时，才用受限 SSH 部署到独立目录；原子切换、核对线上文件实际字节，失败自动回退；拒绝版本倒退和同版本不同内容。
 
-预期的“完整自动模式”必须通过一个经授权的 Sites 发布适配器实现：Codex/Work 在 Sites 发布成功后获取**该次成功部署的项目 ID、部署 ID、版本号和源码提交**，用相同提交产出纯静态正式发布包，经现有 `WafaHome-Sync/sync.py` 核验，并把 `published/current/` 推送到此仓库的 `sites-published` 分支。GitHub Actions 随即自动更新腾讯云。必须验证适配器真的在每次发布后运行，并防止重复/乱序部署；没有这个步骤不能宣称“发布即同步已上线”。**不要将公开网站抓取结果当成完整源码镜像。**
+**为何不只监听分支 Push？** GitHub 的 Push 工作流依赖工作流文件存在于对应分支；初始配置可能不在 `sites-published` 分支。另外 GitHub `GITHUB_TOKEN` 推送后不一定会再触发 Push 工作流。改用由可信发布方主动发出的 `repository_dispatch` 可以让主分支作为唯一受信任的脚本执行源。此做法的前提仍然是第 1 步的发布方能够自动完成导出、提交和通知。
 
-目前可用的华发 Sites 第 5 版仍包含演示库存和模拟询价，自动发布规则明确禁止直接上线这一版。
+## 已实现（草稿 PR）
 
-## 腾讯云一次性准备（全部完成前请勿推送正式发布包）
+- `.github/workflows/wafahome-site-sync.yml`：仅支持 `repository_dispatch`；`tooling/` 取自主分支；`candidate/` 固定为通知指定的不可变 Git SHA；未设置仓库 `WAFA_DEPLOY_ENABLED` 时**不连接腾讯云**。
+- `deploy/check_dispatch.py`：校验发布通知的类型和字段，与发布包的项目号、部署号、版本号一致。
+- `deploy/check_release.py`：严格校验静态生产包，并拒绝第 5 版及更早的演示源。
+- `deploy/dispatch_published.py`：在可信发布流程结束后，验证本地 `sites-published` 分支工作区干净、GitHub 远端归属和发布包，并检查远端当前 SHA 与本地 SHA 完全一致，然后使用 `gh api` 发出通知。默认只读演练，`--send` 才会外发。
+- `deploy/ship.sh`：受限独立目录、固定主机公钥、远端摘要核对、原子切换、线上字节核验和回滚。旧版本或同版本不同文件被阻止。
+- `deploy/tests/`：测试正常和错误的模拟通知；测试静态发布拦截逻辑。模拟通过**不代表** Sites 与腾讯云已联通。
 
-1. 在已确认的云机上设定一个独立目录（示例 `/srv/wafahome-site`），先备份现有 Caddy 配置、站点文件和回退路径。
-2. 对照此前交付的 `paths.caddy.example`，只将核对过的静态 GET/HEAD 路由指向独立目录的 `current/public`。不能覆盖 `/catalog/api/`、库存 8012、登录、员工、询盘、原图片、ERP、OAuth 等路径。
-3. 在**同源预发布域名**核对中文/英文页面、商品登录、询价、价格权限、静态资源、站点地图以及 Caddy 配置有效性；大陆电信/联通/移动与海外分别验证。保留一个已核验的初始版本和 `current` 软链接。
-4. 仅在路由及回退路径验证成功后，由运维创建独立目录的 `.route-verified` 标记。缺少标记或已有 `current` 链接时，自动发布会拒绝执行。
+## 一次性上线条件（缺一不可）
 
-在 GitHub 的 `tencent-production` Environment 中设置（**不要上传或在对话里发送密钥**）：
+1. 在 Sites 设置中绑定 `wafahomedecor.com`，根据 Sites 实际显示的 DNS/TXT 记录设置解析，不能臆造 CNAME 值。完成 HTTPS、海外用户访客访问验证。保留 `wafa.hk` 既有邮箱及其他业务 DNS。
+2. 将原第 5 版演示数据替换为真实公开数据和同源 API 适配。现有前端目录/库存默认使用 `wafa.ltd`，海外域名的登录、询价和跨源行为需专项验证；未验证之前不能把演示结果当生产数据。原有 SKU、公开产品图片、询价去重和价格权限须回归检查。
+3. 对 `wafa.ltd` 正式站和云端 Caddy 路由做备份，预发布验证后仅把**明确的静态 GET/HEAD 页面**映射至独立发布目录（示例 `/srv/wafahome-site/current/public`）。保留 `/catalog/api/`、库存服务、客户登录、订单、OAuth、员工、PMM、ERP 的现有路由。服务端确认可回退后才创建 `.route-verified` 标记；缺少该标记发布脚本拒绝部署。
+4. 完成腾讯云部署账号权限隔离，GitHub 仓库的 `tencent-production` Environment 设置 `TENCENT_SSH_HOST`、`TENCENT_SSH_USER`、`TENCENT_SSH_PRIVATE_KEY`、`TENCENT_SSH_KNOWN_HOSTS` 四个 Secrets，和 `TENCENT_DEPLOY_ROOT` Variable。SSH 主机公钥必须经独立渠道核验；所有凭据只能在 GitHub Secret 设置或服务器侧输入，**不可在 ChatGPT 聊天/仓库提交明文**。
+5. 第一次端到端测试需确认：从 Sites 发布成功→源码导出→特定 Git SHA→dispatch→CI→腾讯云静态路径→生产页面实测→回退。再核对中国大陆移动/联通/电信与海外访问，测试登录、询价、价格、库存、目录 PDF/Excel、主站语言与规范网址。
+6. 通过验收后在 GitHub **仓库级**变量设置 `WAFA_DEPLOY_ENABLED=true`。不需要给 Environment 添加每次必须人工批准的规则，否则就不再是全自动。自动部署不得涉及 ERP 或数据库迁移。
 
-| 配置名称 | 类型 | 用途 |
-| --- | --- | --- |
-| `TENCENT_SSH_HOST` | Secret | 已确认的腾讯云主机地址 |
-| `TENCENT_SSH_USER` | Secret | 权限受限的部署用户 |
-| `TENCENT_SSH_PRIVATE_KEY` | Secret | 仅用于部署目录的 SSH 私钥 |
-| `TENCENT_SSH_KNOWN_HOSTS` | Secret | 独立渠道核实的服务器 SSH 主机公钥 |
-| `TENCENT_DEPLOY_ROOT` | Variable | 示例 `/srv/wafahome-site`；仅允许 `/srv/wafahome-*` |
+## 关键安全边界
 
-GitHub 仓库 `wafahome/wafaltd` **目前是公开仓库**，只能放公开营销静态文件与无凭据的工具；严禁加入私钥、ERP 凭据、员工资源、客户资料或内部配置。如果准备将源码也放入仓库，应先决定是否需要改为私有仓库。
+`wafahome/wafaltd` 目前是公开 GitHub 仓库。这里只能放公开营销网站静态构建和无凭据代码，不得上传内部数据、完整 SKU 价格权限、客户记录、原图、环境变量或历史备份。上线前应审查全部生成资源与公开访问边界，必要时将网站构建仓库转为私有。
 
-## 发布检查说明
+当前发布回执的检查是**格式与内部一致性检查**，不是直接向 OpenAI Sites 验证成功的证明。这个信任边界须由第 1 步的授权发布程序补足。Sites 网页编辑器的人工“发布”动作尚不能可靠触发本仓库，除非以后获得官方事件订阅机制，或将正式发布操作统一交给可运行完整工作流的 Codex/Work 流程。
 
-`published/current` 使用原双站同步工具的四项输出：`public/`、`release.json`、`SHA256SUMS` 和 `paths.caddy.example`。发布到 GitHub 前，必须由可信发布流程生成成功部署回执。校验脚本验证回执的结构与静态输出，但无法独立查询 Sites 服务端来鉴别回执真伪。
+## 使用示例（在受信任的发布环境，非本聊天）
 
-每次成功的发布包更新后，将分支 `sites-published` 的 `published/current` 原子替换并提交。主分支合并此 PR 后，发布适配器才能开始推送到该分支。正式环境的 SSH、Caddy 路由以及真实 API 联调在本 PR 中**均未实施**。
+完成 Sites 发布且已经取得同版本可信成功回执后：
+```sh
+python3 WafaHome-Sync/sync.py --repo "$SITES_SOURCE_REPO" --source "$WAFA_PUBLIC_BUILD_SOURCE" --receipt "$SITES_SUCCESS_RECEIPT" --out "$UNIQUE_RELEASE_OUTPUT"
+# 对生成文件执行原有静态测试，并将发布包提交、推送至 sites-published 分支的 published/current/
+python3 deploy/dispatch_published.py --repo "$WAFA_GITHUB_CHECKOUT"     # 只读预检
+python3 deploy/dispatch_published.py --repo "$WAFA_GITHUB_CHECKOUT" --send
+```
+
+**当前状态**：PR 保持 Draft；未绑定新域名、未操作腾讯云正式 Caddy、未更改产品目录 API、未推送生产发布包、未开通生产 Secrets 或部署开关。不能宣称“自动同步已启用”。
